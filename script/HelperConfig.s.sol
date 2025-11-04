@@ -12,7 +12,7 @@ abstract contract CodeConstants {
     int256 public constant MOCK_WEI_PER_UINT_LINK = 4e15;
 
     address public constant FOUNDRY_DEFAULT_SENDER =
-        0x1804c8AB1F12E6bbf3894d4083f33e07309d1f38;
+        0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266; // Anvil account #0
 
     uint256 public constant ETH_SEPOLIA_CHAIN_ID = 11155111;
     uint256 public constant ETH_MAINNET_CHAIN_ID = 1;
@@ -37,6 +37,8 @@ contract HelperConfig is CodeConstants, Script {
         address vrfCoordinatorV2_5;
         address link;
         address account;
+        address platformOwner;
+        uint256 platformFee; // Basis points (500 = 5%)
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -91,7 +93,9 @@ contract HelperConfig is CodeConstants, Script {
             callbackGasLimit: 500000, // 500,000 gas
             vrfCoordinatorV2_5: 0x271682DEB8C4E0901D1a1550aD2e64D568E69909,
             link: 0x514910771AF9Ca656af840dff83E8264EcF986CA,
-            account: 0x643315C9Be056cDEA171F4e7b2222a4ddaB9F88D
+            account: 0x643315C9Be056cDEA171F4e7b2222a4ddaB9F88D,
+            platformOwner: 0x643315C9Be056cDEA171F4e7b2222a4ddaB9F88D,
+            platformFee: 500 // 5% default
         });
     }
 
@@ -101,14 +105,16 @@ contract HelperConfig is CodeConstants, Script {
         returns (NetworkConfig memory sepoliaNetworkConfig)
     {
         sepoliaNetworkConfig = NetworkConfig({
-            subscriptionId: 0, // If left as 0, our scripts will create one!
+            subscriptionId: 30361405136532627882438820573400413594290351598186591144212240142870536365497, // updated from Chainlink UI
             gasLane: 0x787d74caea10b2b357790d5b5247c2f63d1d91572a9846f780606e4d953677ae,
             automationUpdateInterval: 30, // 30 seconds
             raffleEntranceFee: 0.01 ether,
             callbackGasLimit: 500000, // 500,000 gas
             vrfCoordinatorV2_5: 0x9DdfaCa8183c41ad55329BdeeD9F6A8d53168B1B,
             link: 0x779877A7B0D9E8603169DdbD7836e478b4624789,
-            account: 0x643315C9Be056cDEA171F4e7b2222a4ddaB9F88D
+            account: 0x2266cE55BE921C867134f4bdF275914163925f8D,
+            platformOwner: 0x2266cE55BE921C867134f4bdF275914163925f8D,
+            platformFee: 500 // 5% default
         });
     }
 
@@ -138,7 +144,9 @@ contract HelperConfig is CodeConstants, Script {
             callbackGasLimit: 500000, // 500,000 gas
             vrfCoordinatorV2_5: address(vrfCoordinatorV2_5Mock),
             link: address(link),
-            account: FOUNDRY_DEFAULT_SENDER
+            account: FOUNDRY_DEFAULT_SENDER,
+            platformOwner: FOUNDRY_DEFAULT_SENDER,
+            platformFee: 500 // 5% default
         });
         vm.deal(localNetworkConfig.account, 100 ether);
         return localNetworkConfig;

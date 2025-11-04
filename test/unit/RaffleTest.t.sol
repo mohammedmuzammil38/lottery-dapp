@@ -11,6 +11,22 @@ import {VRFCoordinatorV2_5Mock} from "@chainlink/contracts/src/v0.8/vrf/mocks/VR
 import {LinkToken} from "../../test/mocks/LinkToken.sol";
 import {CodeConstants} from "../../script/HelperConfig.s.sol";
 
+/*//////////////////////////////////////////////////////////////
+                  TEST-ONLY AUXILIARY CONTRACTS
+//////////////////////////////////////////////////////////////*/
+contract BadWinner {
+    Raffle private immutable raffle;
+    constructor(Raffle _raffle) {
+        raffle = _raffle;
+    }
+    function enter() external payable {
+        raffle.enterRaffle{value: msg.value}();
+    }
+    receive() external payable {
+        revert();
+    }
+}
+
 contract RaffleTest is Test, CodeConstants {
     /*//////////////////////////////////////////////////////////////
                                  EVENTS
@@ -270,11 +286,159 @@ contract RaffleTest is Test, CodeConstants {
         Raffle.RaffleState raffleState = raffle.getRaffleState();
         uint256 winnerBalance = recentWinner.balance;
         uint256 endingTimeStamp = raffle.getLastTimeStamp();
-        uint256 prize = raffleEntranceFee * (additionalEntrances + 1);
+        uint256 totalPot = raffleEntranceFee * (additionalEntrances + 1);
+        uint256 platformFee = (totalPot * raffle.getPlatformFee()) / 10000; // 5% = 500 basis points
+        uint256 winnerPrize = totalPot - platformFee;
+        address platformOwner = raffle.getPlatformOwner();
+        uint256 platformOwnerBalance = platformOwner.balance;
 
         assert(recentWinner == expectedWinner);
         assert(uint256(raffleState) == 0);
-        assert(winnerBalance == startingBalance + prize);
+        assert(winnerBalance == startingBalance + winnerPrize);
+        assert(platformOwnerBalance >= platformFee); // Platform owner received the fee
         assert(endingTimeStamp > startingTimeStamp);
+    }
+
+    function testFulfillRandomWordsRevertsOnWinnerTransferFailure() public skipFork {
+        // Deploy a receiver that reverts on receiving ETH
+        BadWinner bad = new BadWinner(raffle);
+        // Fund the bad winner and enter the raffle as the only player
+        vm.deal(address(bad), raffleEntranceFee);
+        bad.enter{value: raffleEntranceFee}();
+
+        // Advance time to satisfy upkeep
+        vm.warp(block.timestamp + automationUpdateInterval + 1);
+        vm.roll(block.number + 1);
+
+        // Kick off VRF request
+        vm.recordLogs();
+        raffle.performUpkeep("");
+        Vm.Log[] memory entries = vm.getRecordedLogs();
+        bytes32 requestId = entries[1].topics[1];
+
+        // With a single player, indexOfWinner = randomWords[0] % 1 = 0 → bad
+        // The VRF mock swallows consumer reverts; call will not bubble the revert
+        VRFCoordinatorV2_5Mock(vrfCoordinatorV2_5).fulfillRandomWords(uint256(requestId), address(raffle));
+        // State should not have changed in the raffle due to revert in consumer
+        assertEq(raffle.getRecentWinner(), address(0));
+        assert(raffle.getRaffleState() == Raffle.RaffleState.CALCULATING);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                      PLATFORM FEE FUNCTIONALITY
+    //////////////////////////////////////////////////////////////*/
+    function testGetPlatformFeeReturnsCorrectValue() public view {
+        uint256 platformFee = raffle.getPlatformFee();
+        assertEq(platformFee, 500); // 5% = 500 basis points
+    }
+
+    function testGetPlatformOwnerReturnsCorrectAddress() public {
+        address platformOwner = raffle.getPlatformOwner();
+        HelperConfig.NetworkConfig memory config = helperConfig.getConfig();
+        assertEq(platformOwner, config.platformOwner);
+    }
+
+    function testSetPlatformFeeUpdatesFee() public {
+        address platformOwner = raffle.getPlatformOwner();
+        uint256 newFee = 300; // 3%
+        
+        vm.prank(platformOwner);
+        raffle.setPlatformFee(newFee);
+        
+        assertEq(raffle.getPlatformFee(), newFee);
+    }
+
+    function testSetPlatformFeeRevertsIfNotOwner() public {
+        address notOwner = makeAddr("notOwner");
+        uint256 newFee = 300;
+        
+        vm.prank(notOwner);
+        vm.expectRevert(Raffle.Raffle__NotOwner.selector);
+        raffle.setPlatformFee(newFee);
+    }
+
+    function testSetPlatformFeeRevertsIfFeeTooHigh() public {
+        address platformOwner = raffle.getPlatformOwner();
+        uint256 invalidFee = 1001; // > 10% max
+        
+        vm.prank(platformOwner);
+        vm.expectRevert(Raffle.Raffle__InvalidFee.selector);
+        raffle.setPlatformFee(invalidFee);
+    }
+
+    function testTransferPlatformOwnershipUpdatesOwner() public {
+        address platformOwner = raffle.getPlatformOwner();
+        address newOwner = makeAddr("newOwner");
+        
+        vm.prank(platformOwner);
+        raffle.transferPlatformOwnership(newOwner);
+        
+        assertEq(raffle.getPlatformOwner(), newOwner);
+    }
+
+    function testTransferPlatformOwnershipRevertsIfNotOwner() public {
+        address notOwner = makeAddr("notOwner");
+        address newOwner = makeAddr("newOwner");
+        
+        vm.prank(notOwner);
+        vm.expectRevert(Raffle.Raffle__NotOwner.selector);
+        raffle.transferPlatformOwnership(newOwner);
+    }
+
+    function testTransferPlatformOwnershipRevertsIfZeroAddress() public {
+        address platformOwner = raffle.getPlatformOwner();
+        
+        vm.prank(platformOwner);
+        vm.expectRevert(Raffle.Raffle__NotOwner.selector);
+        raffle.transferPlatformOwnership(address(0));
+    }
+
+    function testPlatformFeeIsCollectedOnWinnerPayout() public raffleEntered skipFork {
+        // Arrange
+        address platformOwner = raffle.getPlatformOwner();
+        uint256 startingPlatformOwnerBalance = platformOwner.balance;
+        uint256 additionalEntrances = 2;
+        
+        for (uint256 i = 1; i <= additionalEntrances; i++) {
+            address player = address(uint160(i));
+            hoax(player, 1 ether);
+            raffle.enterRaffle{value: raffleEntranceFee}();
+        }
+        
+        uint256 totalPot = raffleEntranceFee * (additionalEntrances + 1);
+        uint256 expectedPlatformFee = (totalPot * raffle.getPlatformFee()) / 10000;
+        
+        // Act
+        vm.recordLogs();
+        raffle.performUpkeep("");
+        Vm.Log[] memory entries = vm.getRecordedLogs();
+        bytes32 requestId = entries[1].topics[1];
+        
+        VRFCoordinatorV2_5Mock(vrfCoordinatorV2_5).fulfillRandomWords(uint256(requestId), address(raffle));
+        
+        // Assert
+        uint256 endingPlatformOwnerBalance = platformOwner.balance;
+        uint256 actualFeeCollected = endingPlatformOwnerBalance - startingPlatformOwnerBalance;
+        assertEq(actualFeeCollected, expectedPlatformFee);
+        assertEq(raffle.getTotalPlatformFeesCollected(), expectedPlatformFee);
+    }
+
+    function testPlatformFeeCanBeZero() public {
+        address platformOwner = raffle.getPlatformOwner();
+        
+        vm.prank(platformOwner);
+        raffle.setPlatformFee(0);
+        
+        assertEq(raffle.getPlatformFee(), 0);
+    }
+
+    function testPlatformFeeCanBeMax() public {
+        address platformOwner = raffle.getPlatformOwner();
+        uint256 maxFee = 1000; // 10%
+        
+        vm.prank(platformOwner);
+        raffle.setPlatformFee(maxFee);
+        
+        assertEq(raffle.getPlatformFee(), maxFee);
     }
 }

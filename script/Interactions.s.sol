@@ -19,10 +19,12 @@ contract CreateSubscription is Script {
 
     function createSubscription(address vrfCoordinatorV2_5, address account) public returns (uint256, address) {
         console.log("Creating subscription on chainId: ", block.chainid);
+        console.log("Using account: ", account);
         vm.startBroadcast(account);
         uint256 subId = VRFCoordinatorV2_5Mock(vrfCoordinatorV2_5).createSubscription();
         vm.stopBroadcast();
         console.log("Your subscription Id is: ", subId);
+        console.log("Subscription owner should be: ", account);
         console.log("Please update the subscriptionId in HelperConfig.s.sol");
         return (subId, vrfCoordinatorV2_5);
     }
@@ -87,10 +89,8 @@ contract FundSubscription is CodeConstants, Script {
             VRFCoordinatorV2_5Mock(vrfCoordinatorV2_5).fundSubscription(subId, FUND_AMOUNT);
             vm.stopBroadcast();
         } else {
-            console.log(LinkToken(link).balanceOf(msg.sender));
-            console.log(msg.sender);
-            console.log(LinkToken(link).balanceOf(address(this)));
-            console.log(address(this));
+            console.log("Account LINK balance:", LinkToken(link).balanceOf(account));
+            console.log("Account:", account);
             vm.startBroadcast(account);
             LinkToken(link).transferAndCall(vrfCoordinatorV2_5, FUND_AMOUNT, abi.encode(subId));
             vm.stopBroadcast();

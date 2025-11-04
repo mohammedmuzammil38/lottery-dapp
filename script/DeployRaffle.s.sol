@@ -5,6 +5,7 @@ import {Script} from "forge-std/Script.sol";
 import {HelperConfig} from "./HelperConfig.s.sol";
 import {Raffle} from "../src/Raffle.sol";
 import {AddConsumer, CreateSubscription, FundSubscription} from "./Interactions.s.sol";
+import {VRFCoordinatorV2_5Mock} from "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
 
 contract DeployRaffle is Script {
     function run() external returns (Raffle, HelperConfig) {
@@ -32,12 +33,24 @@ contract DeployRaffle is Script {
             config.automationUpdateInterval,
             config.raffleEntranceFee,
             config.callbackGasLimit,
-            config.vrfCoordinatorV2_5
+            config.vrfCoordinatorV2_5,
+            config.platformOwner,
+            config.platformFee
         );
         vm.stopBroadcast();
 
-        // We already have a broadcast in here
-        addConsumer.addConsumer(address(raffle), config.vrfCoordinatorV2_5, config.subscriptionId, config.account);
+        // Add consumer - for Anvil, we need to use the account that owns the subscription
+        // The subscription owner is msg.sender when createSubscription was called
+        // On Anvil, subscriptions are owned by the deployer account
+        if (block.chainid == 31337) {
+            // Use the account that created the subscription
+            vm.startBroadcast(config.account);
+            VRFCoordinatorV2_5Mock(config.vrfCoordinatorV2_5).addConsumer(config.subscriptionId, address(raffle));
+            vm.stopBroadcast();
+        } else {
+            addConsumer.addConsumer(address(raffle), config.vrfCoordinatorV2_5, config.subscriptionId, config.account);
+        }
+        
         return (raffle, helperConfig);
     }
 }

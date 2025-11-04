@@ -108,11 +108,13 @@ contract RaffleTest is StdCheats, Test {
         Raffle.RaffleState raffleState = raffle.getRaffleState();
         uint256 winnerBalance = recentWinner.balance;
         uint256 endingTimeStamp = raffle.getLastTimeStamp();
-        uint256 prize = raffleEntranceFee * (additionalEntrances + 1);
+        uint256 totalPot = raffleEntranceFee * (additionalEntrances + 1);
+        uint256 platformFee = (totalPot * raffle.getPlatformFee()) / 10000; // 5% = 500 basis points
+        uint256 winnerPrize = totalPot - platformFee;
 
         assert(recentWinner == expectedWinner);
         assert(uint256(raffleState) == 0);
-        assert(winnerBalance == startingBalance + prize);
+        assert(winnerBalance == startingBalance + winnerPrize);
         assert(endingTimeStamp > startingTimeStamp);
     }
 }

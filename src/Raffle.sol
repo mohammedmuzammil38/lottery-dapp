@@ -21,7 +21,7 @@
 
 // SPDX-License-Identifier: MIT
 
-pragma solidity 0.8.19;
+pragma solidity ^0.8.19;
 
 import {VRFConsumerBaseV2Plus} from "@chainlink/contracts/src/v0.8/vrf/dev/VRFConsumerBaseV2Plus.sol";
 import {VRFV2PlusClient} from "@chainlink/contracts/src/v0.8/vrf/dev/libraries/VRFV2PlusClient.sol";
@@ -29,7 +29,7 @@ import {AutomationCompatibleInterface} from "@chainlink/contracts/src/v0.8/inter
 
 /**
  * @title A sample Raffle Contract
- * @author Patrick Collins
+ * @author Mohammed Muzammil
  * @notice This contract is for creating a sample raffle contract
  * @dev This implements the Chainlink VRF Version 2
  */
@@ -39,6 +39,9 @@ contract Raffle is VRFConsumerBaseV2Plus, AutomationCompatibleInterface {
     error Raffle__TransferFailed();
     error Raffle__SendMoreToEnterRaffle();
     error Raffle__RaffleNotOpen();
+    error Raffle__InvalidFee();
+    error Raffle__NotOwner();
+    error Raffle__OwnerTransferFailed();
 
     /* Type declarations */
     enum RaffleState {
@@ -62,10 +65,27 @@ contract Raffle is VRFConsumerBaseV2Plus, AutomationCompatibleInterface {
     address payable[] private s_players;
     RaffleState private s_raffleState;
 
+    // Platform Fee Variables
+    address private s_platformOwner;
+    uint256 private s_platformFee; // Basis points (500 = 5%)
+    uint256 private constant MAX_PLATFORM_FEE = 1000; // 10% max
+    uint256 private s_totalPlatformFeesCollected;
+
     /* Events */
     event RequestedRaffleWinner(uint256 indexed requestId);
     event RaffleEnter(address indexed player);
     event WinnerPicked(address indexed player);
+    event PlatformFeeSet(uint256 oldFee, uint256 newFee);
+    event PlatformFeeCollected(address indexed platformOwner, uint256 amount);
+    event PlatformOwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+
+    /* Modifiers */
+    modifier onlyPlatformOwner() {
+        if (msg.sender != s_platformOwner) {
+            revert Raffle__NotOwner();
+        }
+        _;
+    }
 
     /* Functions */
     constructor(
@@ -74,8 +94,13 @@ contract Raffle is VRFConsumerBaseV2Plus, AutomationCompatibleInterface {
         uint256 interval,
         uint256 entranceFee,
         uint32 callbackGasLimit,
-        address vrfCoordinatorV2
+        address vrfCoordinatorV2,
+        address owner,
+        uint256 platformFee
     ) VRFConsumerBaseV2Plus(vrfCoordinatorV2) {
+        if (platformFee > MAX_PLATFORM_FEE) {
+            revert Raffle__InvalidFee();
+        }
         i_gasLane = gasLane;
         i_interval = interval;
         i_subscriptionId = subscriptionId;
@@ -83,6 +108,10 @@ contract Raffle is VRFConsumerBaseV2Plus, AutomationCompatibleInterface {
         s_raffleState = RaffleState.OPEN;
         s_lastTimeStamp = block.timestamp;
         i_callbackGasLimit = callbackGasLimit;
+        s_platformOwner = owner;
+        s_platformFee = platformFee;
+        emit PlatformOwnershipTransferred(address(0), owner);
+        emit PlatformFeeSet(0, platformFee);
         // uint256 balance = address(this).balance;
         // if (balance > 0) {
         //     payable(msg.sender).transfer(balance);
@@ -176,11 +205,53 @@ contract Raffle is VRFConsumerBaseV2Plus, AutomationCompatibleInterface {
         s_raffleState = RaffleState.OPEN;
         s_lastTimeStamp = block.timestamp;
         emit WinnerPicked(recentWinner);
-        (bool success,) = recentWinner.call{value: address(this).balance}("");
+
+        uint256 totalPot = address(this).balance;
+        uint256 platformFee = (totalPot * s_platformFee) / 10000; // basis points
+        uint256 winnerPrize = totalPot - platformFee;
+
+        // Send platform fee to platform owner
+        if (platformFee > 0) {
+            (bool ownerSuccess,) = payable(s_platformOwner).call{value: platformFee}("");
+            if (!ownerSuccess) {
+                revert Raffle__OwnerTransferFailed();
+            }
+            s_totalPlatformFeesCollected += platformFee;
+            emit PlatformFeeCollected(s_platformOwner, platformFee);
+        }
+
+        // Send winner prize to winner
+        (bool success,) = recentWinner.call{value: winnerPrize}("");
         // require(success, "Transfer failed");
         if (!success) {
             revert Raffle__TransferFailed();
         }
+    }
+
+    /**
+     * @dev Set the platform fee (in basis points, max 1000 = 10%)
+     * @param newFee The new platform fee in basis points (500 = 5%)
+     */
+    function setPlatformFee(uint256 newFee) external onlyPlatformOwner {
+        if (newFee > MAX_PLATFORM_FEE) {
+            revert Raffle__InvalidFee();
+        }
+        uint256 oldFee = s_platformFee;
+        s_platformFee = newFee;
+        emit PlatformFeeSet(oldFee, newFee);
+    }
+
+    /**
+     * @dev Transfer platform ownership to a new account (for collecting fees)
+     * @param newOwner The address of the new platform owner (can be multi-sig)
+     */
+    function transferPlatformOwnership(address newOwner) external onlyPlatformOwner {
+        if (newOwner == address(0)) {
+            revert Raffle__NotOwner();
+        }
+        address oldOwner = s_platformOwner;
+        s_platformOwner = newOwner;
+        emit PlatformOwnershipTransferred(oldOwner, newOwner);
     }
 
     /**
@@ -220,5 +291,17 @@ contract Raffle is VRFConsumerBaseV2Plus, AutomationCompatibleInterface {
 
     function getNumberOfPlayers() public view returns (uint256) {
         return s_players.length;
+    }
+
+    function getPlatformFee() public view returns (uint256) {
+        return s_platformFee;
+    }
+
+    function getPlatformOwner() public view returns (address) {
+        return s_platformOwner;
+    }
+
+    function getTotalPlatformFeesCollected() public view returns (uint256) {
+        return s_totalPlatformFeesCollected;
     }
 }
